@@ -743,6 +743,10 @@ export const en = {
       pnlStatsDone: 'Win rate {winRate}%, total PNL {totalPnl} USDT',
       marketQuotesDone: 'Fetched {count} market quotes{suffix}',
       marketQuotesEmpty: 'No price data found for the requested symbols',
+      indicatorsStart: 'Calculating indicators for {symbol} {interval}...',
+      indicatorsDone: 'Computed {count} indicators for {symbol} {interval}',
+      indicatorsEmpty: 'No candle data found for the requested symbol',
+      toolFailed: 'Could not get data from this tool',
       newsDone: 'Found {count} articles about {query}',
     },
     tools: {

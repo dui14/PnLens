@@ -42,6 +42,23 @@ describe('agent progress messages', () => {
     ).toBe('Fetched 2 market quotes: A, B')
   })
 
+  it('labels technical indicator progress in en and vi', () => {
+    const base = { tool: 'get_technical_indicators' as const, query: 'btc', interval: '4h' }
+    expect(buildToolStartLabel({ ...base, locale: 'en' })).toBe('Calculating indicators for BTC 4h...')
+    expect(buildToolStartLabel({ ...base, locale: 'vi' })).toBe('Đang tính chỉ báo cho BTC 4h...')
+    expect(buildToolDoneSummary({ ...base, locale: 'en', count: 3 })).toBe('Computed 3 indicators for BTC 4h')
+    expect(buildToolDoneSummary({ ...base, locale: 'en', unavailable: true })).toBe(
+      'No candle data found for the requested symbol'
+    )
+  })
+
+  it('uses a failure label when the tool returned no result', () => {
+    for (const tool of ['get_trade_history', 'get_pnl_stats', 'get_market_quotes', 'get_crypto_news', 'get_technical_indicators'] as const) {
+      expect(buildToolDoneSummary({ locale: 'en', tool, count: 0, failed: true })).toBe('Could not get data from this tool')
+      expect(buildToolDoneSummary({ locale: 'vi', tool, count: 0, failed: true })).toBe('Không lấy được dữ liệu từ công cụ này')
+    }
+  })
+
   it('localizes the analyzing message', () => {
     expect(buildAnalyzingMessage('en')).toBe('Analyzing your question...')
     expect(buildAnalyzingMessage('vi')).toBe('Đang phân tích câu hỏi...')

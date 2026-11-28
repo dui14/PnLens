@@ -7,6 +7,15 @@ vi.mock('@/lib/tools/trade-tool', () => ({
 vi.mock('@/lib/tools/market-tool', () => ({
   getMarketQuotesTool: vi.fn(async () => ({ count: 1, items: [{ symbol: 'BTC-USD', price: 1 }] })),
 }))
+vi.mock('@/lib/tools/indicators-tool', () => ({
+  getTechnicalIndicatorsTool: vi.fn(async () => ({
+    symbol: 'BTC',
+    source: 'Binance',
+    url: 'https://www.binance.com/en/trade/BTC_USDT',
+    interval: '4h',
+    indicators: [{ id: 'EMA(10)' }, { id: 'RSI(14)' }],
+  })),
+}))
 vi.mock('@/lib/tools/news-tool', () => ({
   getCryptoNewsTool: vi.fn(async () => ({ count: 0, items: [] })),
 }))
@@ -114,6 +123,56 @@ describe('runAgentLoop native function calling', () => {
       expect(result.data.content).toBe('your pnl is fine')
       expect(result.data.tokensUsed).toBe(10)
     }
+  })
+
+  it('handles a get_technical_indicators call end to end', async () => {
+    const args = JSON.stringify({
+      symbol: 'BTC',
+      interval: '4h',
+      indicators: [{ type: 'EMA', period: 10 }, { type: 'RSI', period: 14 }],
+    })
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(toolResponse([{ id: 'call_ti', name: 'get_technical_indicators', args }]))
+      .mockResolvedValueOnce(textResponse('BTC trend is up'))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { events, result } = await run('analyse BTC 4h EMA10 RSI14')
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    const messages = bodyOf(fetchMock, 1).messages as Array<Record<string, unknown>>
+    const toolMessage = messages.find((m) => m.role === 'tool')
+    expect(String(toolMessage?.content)).toContain('RSI(14)')
+    const start = events.find((e) => e.type === 'tool_start')
+    expect(start?.payload.tool).toBe('get_technical_indicators')
+    expect(String(start?.payload.label)).toContain('BTC')
+    const done = events.find((e) => e.type === 'tool_done')
+    expect(String(done?.payload.summary)).toContain('2')
+    expect(done?.payload.links).toEqual([
+      { title: 'BTC', url: 'https://www.binance.com/en/trade/BTC_USDT', source: 'Binance' },
+    ])
+    expect(result.success).toBe(true)
+  })
+
+  it('emits a failure label when a tool call has invalid arguments', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        toolResponse([
+          {
+            id: 'bad',
+            name: 'get_technical_indicators',
+            args: JSON.stringify({ symbol: 'ETH', interval: '1h', indicators: [{ type: 'EMA', period: 500 }] }),
+          },
+        ])
+      )
+      .mockResolvedValueOnce(textResponse('invalid period'))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { events } = await run('ETH 1h EMA 500')
+
+    const done = events.find((e) => e.type === 'tool_done')
+    expect(done?.payload.summary).toBe('Could not get data from this tool')
   })
 
   it('returns errors to the model for invalid JSON and unknown tools without throwing', async () => {
