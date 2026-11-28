@@ -32,6 +32,10 @@ import { DEFAULT_LOCALE, type Locale } from '@/lib/i18n/locales'
 const ACCEPTED_FINISH_REASONS = ['stop', 'length', 'end_turn', 'STOP', 'MAX_TOKENS']
 const AGENT_TEMPERATURE = 0.3
 const AGENT_MAX_TOKENS = 2048
+const PROVIDER_RETRY_ATTEMPTS = 1
+const PROVIDER_RETRY_DELAY_MS = 1500
+const PROVIDER_RETRY_STATUSES = new Set([502, 503, 504])
+const PROVIDER_NETWORK_ERROR_PATTERN = /fetch failed|network|econnreset|econnrefused|etimedout|enotfound|socket|terminated/i
 
 const AGENT_SYSTEM_PROMPT = `
 You are PnLens' professional AI trading assistant.
@@ -123,6 +127,20 @@ type OpenRouterResponse = {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function fetchProviderWithRetry(url: string, init: RequestInit): Promise<Response> {
+  for (let attempt = 0; ; attempt += 1) {
+    const canRetry = attempt < PROVIDER_RETRY_ATTEMPTS
+    try {
+      const response = await fetch(url, init)
+      if (!canRetry || !PROVIDER_RETRY_STATUSES.has(response.status)) return response
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (!canRetry || !PROVIDER_NETWORK_ERROR_PATTERN.test(message)) throw error
+    }
+    await sleep(PROVIDER_RETRY_DELAY_MS)
+  }
 }
 
 function asOptionalString(value: unknown): string | undefined {
@@ -401,7 +419,7 @@ export async function runAgentLoop(
         : AGENT_TOOL_CHOICE_AUTO
       : undefined
 
-    const response = await fetch(chatUrl, {
+    const response = await fetchProviderWithRetry(chatUrl, {
       method: 'POST',
       headers: buildChatHeaders(provider, apiKey),
       body: JSON.stringify({
