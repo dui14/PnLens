@@ -8,7 +8,7 @@ import type {
 } from '@/lib/types'
 import type { ExchangeAdapter } from './exchangeFactory'
 import {
-  interpretGateAccountDetail,
+  interpretGateMainKeys,
   probeFailure,
   readJson,
   type CredentialProbeResult,
@@ -154,10 +154,10 @@ export class GateioAdapter implements ExchangeAdapter {
 
   async validateCredentials(credentials: ExchangeCredentials): Promise<CredentialProbeResult> {
     try {
-      const requestPath = '/account/detail'
+      const requestPath = '/account/main_keys'
       const request = () => ({ method: 'GET', headers: this.buildHeaders(credentials, 'GET', requestPath) })
       const response = await fetchWithRetry(`${BASE_URL}${requestPath}`, request)
-      return interpretGateAccountDetail(response.status, await readJson(response))
+      return interpretGateMainKeys(response.status, await readJson(response), credentials.apiKey)
     } catch {
       return probeFailure('EXCHANGE_UNREACHABLE')
     }
