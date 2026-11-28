@@ -27,6 +27,7 @@ vi.mock('@/lib/ai/modelGating', () => ({
 
 import { runAgentLoop, type AgentEvent } from '@/lib/agent-loop'
 import { AGENT_MAX_TOOL_STEPS } from '@/lib/ai/guardrails'
+import { classifyAiError } from '@/lib/ai/chatErrors'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 const toolContext = { supabase: {} as SupabaseClient, userId: 'u1' }
@@ -232,5 +233,67 @@ describe('runAgentLoop native function calling', () => {
     expect(result.success).toBe(true)
     expect(events.filter((e) => e.type === 'tool_start').length).toBe(2)
     expect(events.filter((e) => e.type === 'tool_done').length).toBe(2)
+  })
+})
+
+describe('runAgentLoop transient retry', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function runWithTimers(message: string) {
+    vi.useFakeTimers()
+    const pending = run(message)
+    await vi.runAllTimersAsync()
+    return pending
+  }
+
+  it('retries once after a 503 and succeeds', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('busy', { status: 503 }))
+      .mockResolvedValueOnce(textResponse('recovered'))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { result } = await runWithTimers('hi')
+
+    expect(result).toEqual({ success: true, data: { content: 'recovered', tokensUsed: 5 } })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries once after a network error and succeeds', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValueOnce(textResponse('recovered'))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { result } = await runWithTimers('hi')
+
+    expect(result.success).toBe(true)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives up after one retry and classifies the failure as provider unavailable', async () => {
+    const fetchMock = vi.fn(async () => new Response('busy', { status: 503 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { result } = await runWithTimers('hi')
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(classifyAiError(result.error)).toBe('AI_PROVIDER_UNAVAILABLE')
+    }
+  })
+
+  it.each([429, 403, 401])('does not retry a %i response', async (status) => {
+    const fetchMock = vi.fn(async () => new Response('nope', { status }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { result } = await runWithTimers('hi')
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(result.success).toBe(false)
   })
 })
