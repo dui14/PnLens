@@ -1,8 +1,19 @@
+import { CANDLE_INTERVALS } from '@/lib/market/types'
+import { INDICATOR_LIMITS } from '@/lib/engines/indicators'
+import {
+  TOOL_CANDLES_DEFAULT,
+  TOOL_CANDLES_MAX,
+  TOOL_CANDLES_MIN,
+  TOOL_INDICATORS_MAX,
+  TOOL_INDICATORS_MIN,
+} from '@/lib/ai/guardrails'
+
 export const TOOL_NAMES = [
   'get_trade_history',
   'get_pnl_stats',
   'get_crypto_news',
   'get_market_quotes',
+  'get_technical_indicators',
 ] as const
 export type ToolName = (typeof TOOL_NAMES)[number]
 
@@ -13,9 +24,15 @@ export const TOOL_PERIODS = ['7d', '30d', '90d'] as const
 export type ToolPeriod = (typeof TOOL_PERIODS)[number]
 
 type ToolParameter = {
-  type: 'string' | 'number' | 'boolean'
+  type: 'string' | 'number' | 'boolean' | 'object' | 'array'
   description: string
   enum?: readonly string[]
+  properties?: Record<string, ToolParameter>
+  required?: string[]
+  items?: ToolParameter
+  minItems?: number
+  maxItems?: number
+  additionalProperties?: boolean
 }
 
 type ToolParameters = {
@@ -24,6 +41,8 @@ type ToolParameters = {
   required?: string[]
   additionalProperties?: boolean
 }
+
+const INDICATOR_TYPES = ['EMA', 'SMA', 'RSI', 'MACD', 'BB', 'VOLUME'] as const
 
 export type OpenRouterToolDefinition = {
   type: 'function'
@@ -113,7 +132,7 @@ export const TOOL_DEFINITIONS: OpenRouterToolDefinition[] = [
     function: {
       name: 'get_market_quotes',
       description:
-        "Get current prices for crypto tickers (BTC, ETH, SOL and their USDT or USD pairs), gold (XAUUSD), stocks such as NVDA, indices such as NASDAQ, SPX and DXY, and oil. Use when the user asks for a current price or quote of a supported asset. Do not use for the user's own trades or PNL, for news, or for assets outside these groups.",
+        "Get current prices from Binance, OKX or Bybit. Supported: crypto spot (BTC, ETH, SOL, BNB, XRP and other major coins, as USDT pairs), stock and index perpetual contracts that track the underlying (NVDA, TSLA, AAPL, SPY, QQQ), gold (XAU) and silver (XAG). Use when the user asks for a current price or quote of a supported asset. Do not use for the user's own trades or PNL, for news, for chart or indicator analysis (use get_technical_indicators), or for unsupported assets.",
       parameters: {
         type: 'object',
         properties: {
@@ -126,6 +145,74 @@ export const TOOL_DEFINITIONS: OpenRouterToolDefinition[] = [
             description: 'Question or keyword used to extract symbols when symbols is not provided',
           },
         },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_technical_indicators',
+      description:
+        'Compute technical indicators (EMA, SMA, RSI, MACD, Bollinger Bands, volume) from live candles for a symbol and timeframe, with a recent candle summary (highs, lows, range). Use only when the user asked for chart or technical analysis AND the symbol, the timeframe and the indicators are all known, either stated by the user or accepted by the user as defaults. Do not use for plain price questions (use get_market_quotes), and do not call it when the timeframe or indicators are missing; ask the user first. Pass exactly the parameters the user requested.',
+      parameters: {
+        type: 'object',
+        properties: {
+          symbol: {
+            type: 'string',
+            description: 'Asset symbol, for example BTC, ETH, NVDA, XAU',
+          },
+          interval: {
+            type: 'string',
+            description: 'Candle timeframe',
+            enum: CANDLE_INTERVALS,
+          },
+          indicators: {
+            type: 'array',
+            description: `Indicators to compute, ${TOOL_INDICATORS_MIN} to ${TOOL_INDICATORS_MAX} items`,
+            minItems: TOOL_INDICATORS_MIN,
+            maxItems: TOOL_INDICATORS_MAX,
+            items: {
+              type: 'object',
+              description:
+                'One indicator. type EMA, SMA, RSI and VOLUME use period. type MACD uses fast, slow and signal (fast must be less than slow). type BB uses period and stdDev. Omitted params use defaults: EMA/SMA/BB/VOLUME period 20, RSI period 14, MACD 12/26/9, BB stdDev 2.',
+              properties: {
+                type: {
+                  type: 'string',
+                  description: 'Indicator type',
+                  enum: INDICATOR_TYPES,
+                },
+                period: {
+                  type: 'number',
+                  description: `Lookback in candles for EMA, SMA, RSI, BB and VOLUME, integer ${INDICATOR_LIMITS.period.min} to ${INDICATOR_LIMITS.period.max}`,
+                },
+                fast: {
+                  type: 'number',
+                  description: 'MACD fast EMA period, default 12, must be less than slow',
+                },
+                slow: {
+                  type: 'number',
+                  description: 'MACD slow EMA period, default 26',
+                },
+                signal: {
+                  type: 'number',
+                  description: 'MACD signal period, default 9',
+                },
+                stdDev: {
+                  type: 'number',
+                  description: `Bollinger Bands standard deviation multiplier, ${INDICATOR_LIMITS.stdDev.min} to ${INDICATOR_LIMITS.stdDev.max}, default 2`,
+                },
+              },
+              required: ['type'],
+              additionalProperties: false,
+            },
+          },
+          candles: {
+            type: 'number',
+            description: `Number of recent candles to analyse, ${TOOL_CANDLES_MIN} to ${TOOL_CANDLES_MAX}, default ${TOOL_CANDLES_DEFAULT}`,
+          },
+        },
+        required: ['symbol', 'interval', 'indicators'],
         additionalProperties: false,
       },
     },

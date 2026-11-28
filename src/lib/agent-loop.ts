@@ -43,7 +43,16 @@ You can call tools to fetch the user's own PnLens data and live data.
 - If key inputs are missing (for example symbol, timeframe or direction for a trade plan), ask one short clarifying question instead of calling tools to guess.
 - Never invent numbers. If a tool result is unavailable or has an error, say so briefly and answer with what you have.
 - Answer only the parts the user asked. Do not add unrequested sections or a fixed report template.
-- Gold, stocks, indices, forex and major crypto (BTC, ETH, SOL) prices come from get_market_quotes.
+- Prices of crypto spot, stock and index perpetual contracts (NVDA, TSLA, AAPL, SPY, QQQ), gold (XAU) and silver (XAG) come from get_market_quotes.
+- Chart and indicator numbers come from get_technical_indicators.
+
+## Chart and technical analysis
+- If the user asks to analyse a chart or a symbol technically without giving a timeframe or indicators, do NOT call a tool. Ask ONE short message that offers timeframes (15m, 1h, 4h, 1D) and indicator choices with their common parameters (EMA 10/20/50/200, SMA, RSI 14, MACD 12/26/9, BB 20/2, Volume), plus a default set (4h, EMA20, EMA50, RSI14, MACD 12/26/9, Volume) that the user can accept by replying "default" or "mặc định".
+- Once symbol, timeframe and indicators are known (stated by the user or accepted as default), call get_technical_indicators once. When the user gives custom parameters (for example EMA10, RSI 7, BB 20 2.5), pass exactly those.
+- Analysis is your job. Cover only what the data supports: trend (moving average alignment and slope), momentum (RSI zone, MACD cross and histogram), volatility (Bollinger position and bandwidth), volume confirmation, key levels from the candle summary (recent highs and lows), then a bullish and a bearish scenario each with an invalidation level, and a short "not financial advice" note. Use only numbers from the tool result.
+- Give entry, take profit and stop loss only when the user asks for a trade plan AND the symbol, direction and timeframe are known; otherwise ask for the missing ones. Derive levels from tool data (recent swing high or low, Bollinger bands, moving averages) and always include an explicit line "R:R = x:y" computed from entry, stop loss and take profit (reward distance : risk distance).
+- For stocks, indices and metals (NVDA, TSLA, AAPL, SPY, QQQ, XAU, XAG) always state explicitly that the price shown is a perpetual-contract price that tracks the underlying asset, not the spot or exchange-listed price.
+- If the tool says the data is unavailable, say so and do not invent numbers.
 
 ## How to write responses
 Do NOT use ### or ** for formatting; the UI handles markdown.
@@ -154,7 +163,11 @@ function buildStartLabel(
   return buildToolStartLabel({
     locale,
     tool: toolName,
-    query: asOptionalString(rawArgs.symbols) ?? asOptionalString(rawArgs.query),
+    query:
+      asOptionalString(rawArgs.symbols) ??
+      asOptionalString(rawArgs.symbol) ??
+      asOptionalString(rawArgs.query),
+    interval: asOptionalString(rawArgs.interval),
   })
 }
 
@@ -162,9 +175,11 @@ function buildDoneSummary(
   locale: Locale,
   toolName: ToolName,
   rawArgs: Record<string, unknown>,
-  result: Record<string, unknown>
+  result: Record<string, unknown>,
+  failed = false
 ): string {
-  const count = Math.max(0, Math.trunc(readNumber(result, 'count') ?? 0))
+  const indicatorCount = Array.isArray(result.indicators) ? result.indicators.length : undefined
+  const count = Math.max(0, Math.trunc(indicatorCount ?? readNumber(result, 'count') ?? 0))
   const symbols = (Array.isArray(result.items) ? result.items : [])
     .map((item) => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) {
@@ -183,7 +198,14 @@ function buildDoneSummary(
     winRate: formatNumber(readNumber(result, 'winRate') ?? 0, 2),
     totalPnl: formatNumber(readNumber(result, 'totalPnl') ?? 0, 2),
     symbols,
-    query: asOptionalString(rawArgs.query) ?? readString(result, 'query') ?? undefined,
+    query:
+      asOptionalString(rawArgs.query) ??
+      asOptionalString(rawArgs.symbol) ??
+      readString(result, 'query') ??
+      undefined,
+    interval: asOptionalString(rawArgs.interval),
+    unavailable: result.unavailable === true,
+    failed,
   })
 }
 
@@ -245,6 +267,18 @@ function buildMarketToolLinks(result: Record<string, unknown>, locale: Locale): 
   return links
 }
 
+function buildIndicatorsToolLinks(result: Record<string, unknown>, locale: Locale): AgentReferenceLink[] {
+  const url = asOptionalString(result.url)
+  if (!url || !isHttpUrl(url)) return []
+  return [
+    {
+      title: asOptionalString(result.symbol) ?? getDictionaryFor(locale).ai.progress.marketLinkTitle,
+      url,
+      source: asOptionalString(result.source),
+    },
+  ]
+}
+
 function emitError(onEvent: (event: AgentEvent) => void, message: string): void {
   onEvent({
     type: 'error',
@@ -277,13 +311,15 @@ function emitToolDone(
       ? buildNewsToolLinks(result, locale)
       : tool === 'get_market_quotes'
         ? buildMarketToolLinks(result, locale)
-        : []
+        : tool === 'get_technical_indicators'
+          ? buildIndicatorsToolLinks(result, locale)
+          : []
 
   onEvent({
     type: 'tool_done',
     payload: {
       tool,
-      summary: buildDoneSummary(locale, tool, args, result),
+      summary: buildDoneSummary(locale, tool, args, result, resultOrNull === null),
       links: links.length > 0 ? links : undefined,
     },
   })

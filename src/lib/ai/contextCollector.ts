@@ -1,18 +1,21 @@
 import { TOOL_NAMES, type ToolName } from '@/lib/tools/definitions'
 import { getCryptoNewsTool } from '@/lib/tools/news-tool'
 import { getMarketQuotesTool } from '@/lib/tools/market-tool'
+import { getTechnicalIndicatorsTool } from '@/lib/tools/indicators-tool'
 import { getPnlStatsTool, getTradeHistoryTool, type TradeToolContext } from '@/lib/tools/trade-tool'
 import { ZodError } from 'zod'
 import {
   MarketArgsSchema,
   NewsArgsSchema,
   PnlStatsArgsSchema,
+  TechnicalIndicatorsArgsSchema,
   TradeHistoryArgsSchema,
 } from '@/lib/validators/aiTools'
 import { TOOL_TRADE_LIMIT_DEFAULT, wrapToolResult } from '@/lib/ai/guardrails'
 
 export const CONTEXT_TRADE_ROWS_MAX = TOOL_TRADE_LIMIT_DEFAULT
 export const CONTEXT_PAYLOAD_MAX_CHARS = 12000
+export const CONTEXT_INDICATORS_PAYLOAD_MAX_CHARS = 20000
 export const CONTEXT_UNAVAILABLE_NOTE = 'Data unavailable right now; do not guess numbers for it.'
 export const CONTEXT_UNKNOWN_TOOL_NOTE = 'Unknown tool; no data was fetched.'
 export const CONTEXT_INVALID_ARGS_NOTE = 'Invalid tool arguments; fix them or answer without this tool.'
@@ -131,13 +134,16 @@ async function runPlan(
   if (plan.tool === 'get_market_quotes') {
     return getMarketQuotesTool(MarketArgsSchema.parse(plan.args))
   }
+  if (plan.tool === 'get_technical_indicators') {
+    return getTechnicalIndicatorsTool(TechnicalIndicatorsArgsSchema.parse(plan.args))
+  }
   return getCryptoNewsTool(NewsArgsSchema.parse(plan.args))
 }
 
-function boundPayload(payload: string): string {
-  return payload.length > CONTEXT_PAYLOAD_MAX_CHARS
-    ? `${payload.slice(0, CONTEXT_PAYLOAD_MAX_CHARS)}...[truncated]`
-    : payload
+function boundPayload(payload: string, tool?: ToolName): string {
+  const limit =
+    tool === 'get_technical_indicators' ? CONTEXT_INDICATORS_PAYLOAD_MAX_CHARS : CONTEXT_PAYLOAD_MAX_CHARS
+  return payload.length > limit ? `${payload.slice(0, limit)}...[truncated]` : payload
 }
 
 export type ToolCallOutcome = {
@@ -190,7 +196,7 @@ export async function executeToolCall(
 
   try {
     const result = await runPlan(context, { tool: name, args })
-    return { tool: name, args, result, payload: boundPayload(wrapToolResult(name, result)) }
+    return { tool: name, args, result, payload: boundPayload(wrapToolResult(name, result), name) }
   } catch (error) {
     const note = error instanceof ZodError ? CONTEXT_INVALID_ARGS_NOTE : CONTEXT_UNAVAILABLE_NOTE
     return {
@@ -214,7 +220,7 @@ export async function collectContext(
       return {
         plan,
         result: entry.value,
-        payload: boundPayload(wrapToolResult(plan.tool, entry.value)),
+        payload: boundPayload(wrapToolResult(plan.tool, entry.value), plan.tool),
       }
     }
     return {

@@ -9,6 +9,13 @@ vi.mock('@/lib/tools/market-tool', () => ({
     throw new Error('market down')
   }),
 }))
+vi.mock('@/lib/tools/indicators-tool', () => ({
+  getTechnicalIndicatorsTool: vi.fn(async (args: { symbol: string }) =>
+    args.symbol === 'ABCXYZQ'
+      ? { unavailable: true, symbol: args.symbol, reason: 'none' }
+      : { symbol: args.symbol, interval: '1h', indicators: [{ id: 'EMA(20)' }] }
+  ),
+}))
 vi.mock('@/lib/tools/news-tool', () => ({
   getCryptoNewsTool: vi.fn(async () => ({ count: 0, items: [] })),
 }))
@@ -17,6 +24,7 @@ import {
   CONTEXT_PAYLOAD_MAX_CHARS,
   buildContextMessage,
   collectContext,
+  executeToolCall,
   planContextTools,
 } from '@/lib/ai/contextCollector'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -74,5 +82,37 @@ describe('collectContext', () => {
     const outcomes = await collectContext(toolContext, planContextTools('my pnl'))
     expect(outcomes[0].payload.length).toBeLessThan(CONTEXT_PAYLOAD_MAX_CHARS + 200)
     expect(buildContextMessage(outcomes)).toContain('tool_data')
+  })
+})
+
+describe('executeToolCall get_technical_indicators', () => {
+  it('returns the tool result for valid arguments', async () => {
+    const outcome = await executeToolCall(
+      toolContext,
+      'get_technical_indicators',
+      JSON.stringify({ symbol: 'btc', interval: '1h', indicators: [{ type: 'EMA', period: 20 }] })
+    )
+    expect(outcome.tool).toBe('get_technical_indicators')
+    expect(outcome.result).toMatchObject({ symbol: 'BTC', interval: '1h' })
+    expect(outcome.payload).toContain('EMA(20)')
+  })
+
+  it('passes the unavailable result through', async () => {
+    const outcome = await executeToolCall(
+      toolContext,
+      'get_technical_indicators',
+      JSON.stringify({ symbol: 'ABCXYZQ', interval: '1h', indicators: [{ type: 'EMA' }] })
+    )
+    expect(outcome.result).toMatchObject({ unavailable: true, symbol: 'ABCXYZQ' })
+  })
+
+  it('reports invalid arguments instead of throwing', async () => {
+    const outcome = await executeToolCall(
+      toolContext,
+      'get_technical_indicators',
+      JSON.stringify({ symbol: 'BTC', interval: '1h', indicators: [{ type: 'EMA', period: 500 }] })
+    )
+    expect(outcome.result).toBeNull()
+    expect(outcome.payload).toContain('unavailable')
   })
 })

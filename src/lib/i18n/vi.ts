@@ -744,6 +744,10 @@ export const vi: Dictionary = {
       pnlStatsDone: 'Win rate {winRate}%, tổng PNL {totalPnl} USDT',
       marketQuotesDone: 'Lấy được {count} mã giá thị trường{suffix}',
       marketQuotesEmpty: 'Không lấy được dữ liệu giá cho các mã được yêu cầu',
+      indicatorsStart: 'Đang tính chỉ báo cho {symbol} {interval}...',
+      indicatorsDone: 'Đã tính {count} chỉ báo cho {symbol} {interval}',
+      indicatorsEmpty: 'Không lấy được dữ liệu nến cho mã được yêu cầu',
+      toolFailed: 'Không lấy được dữ liệu từ công cụ này',
       newsDone: 'Tìm được {count} bài liên quan đến {query}',
     },
     tools: {

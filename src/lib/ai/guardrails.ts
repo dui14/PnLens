@@ -17,6 +17,11 @@ export const TOOL_NEWS_LIMIT_MAX = 12
 export const TOOL_SYMBOL_MAX_LENGTH = 20
 export const TOOL_SYMBOLS_LIST_MAX_LENGTH = 120
 export const TOOL_QUERY_MAX_LENGTH = 120
+export const TOOL_INDICATORS_MIN = 1
+export const TOOL_INDICATORS_MAX = 8
+export const TOOL_CANDLES_DEFAULT = 200
+export const TOOL_CANDLES_MIN = 30
+export const TOOL_CANDLES_MAX = 500
 export const TOOL_PNL_STATS_MAX_ROWS = 5000
 export const TOOL_RESULT_MAX_CHARS = 24000
 
