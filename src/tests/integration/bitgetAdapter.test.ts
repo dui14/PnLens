@@ -27,7 +27,7 @@ function defaultRoute(url: string): Response {
   if (url.includes('/api/v2/mix/position/history-position')) {
     return jsonResponse({ code: '00000', data: { list: [] } })
   }
-  if (url.includes('/api/mix/v1/position/allPosition-v2')) return jsonResponse({ code: '00000', data: [] })
+  if (url.includes('/api/v2/mix/position/all-position')) return jsonResponse({ code: '00000', data: [] })
   if (url.includes('/api/v2/spot/market/tickers')) {
     return jsonResponse({ code: '00000', data: [{ lastPr: '1' }] })
   }
@@ -183,24 +183,24 @@ describe('BitgetAdapter', () => {
 
   it('maps a short open position and drops a zero size', async () => {
     handler = (url) => {
-      if (url.includes('/api/mix/v1/position/allPosition-v2')) {
+      if (url.includes('/api/v2/mix/position/all-position') && url.includes('productType=USDT-FUTURES')) {
         return jsonResponse({
           code: '00000',
           data: [
             {
-              symbol: 'BTCUSDT_UMCBL',
+              symbol: 'BTCUSDT',
               holdSide: 'short',
               total: '0.3',
-              averageOpenPrice: '64000',
+              openPriceAvg: '64000',
               markPrice: '63000',
               unrealizedPL: '12.5',
               leverage: '8',
             },
             {
-              symbol: 'ETHUSDT_UMCBL',
+              symbol: 'ETHUSDT',
               holdSide: 'long',
               total: '0',
-              averageOpenPrice: '1',
+              openPriceAvg: '1',
               markPrice: '1',
               unrealizedPL: '0',
               leverage: '1',
@@ -214,11 +214,121 @@ describe('BitgetAdapter', () => {
     const positions = await new BitgetAdapter().fetchOpenPositions(credentials)
     expect(positions).toHaveLength(1)
     expect(positions[0]).toMatchObject({
-      symbol: 'BTCUSDTUMCBL',
+      symbol: 'BTCUSDT',
       side: 'short',
       size: 0.3,
+      entryPrice: 64000,
       unrealizedPnl: 12.5,
     })
+  })
+
+  it('merges positions across product types and skips a failing one', async () => {
+    handler = (url) => {
+      if (url.includes('/api/v2/mix/position/all-position') && url.includes('productType=USDT-FUTURES')) {
+        return jsonResponse({
+          code: '00000',
+          data: [
+            { symbol: 'BTCUSDT', holdSide: 'long', total: '1', openPriceAvg: '60000', markPrice: '61000', unrealizedPL: '1000', leverage: '5' },
+          ],
+        })
+      }
+      if (url.includes('/api/v2/mix/position/all-position') && url.includes('productType=COIN-FUTURES')) {
+        return jsonResponse({ code: '40000', msg: 'failed' })
+      }
+      if (url.includes('/api/v2/mix/position/all-position') && url.includes('productType=USDC-FUTURES')) {
+        return jsonResponse({
+          code: '00000',
+          data: [
+            { symbol: 'ETHPERP', holdSide: 'short', total: '2', openPriceAvg: '3000', markPrice: '2900', unrealizedPL: '200', leverage: '3' },
+          ],
+        })
+      }
+      return defaultRoute(url)
+    }
+
+    const positions = await new BitgetAdapter().fetchOpenPositions(credentials)
+    expect(positions.map((position) => position.symbol)).toEqual(['BTCUSDT', 'ETHPERP'])
+    expect(positions[1]).toMatchObject({ side: 'short', entryPrice: 3000 })
+  })
+
+  const readOnlyAuthorities = ['coor', 'taxr', 'stor', 'ttor', 'chor', 'pllr', 'p2pr', 'wtor', 'smor', 'cpor']
+
+  function accountInfoHandler(authorities: string[], ips = '203.0.113.10') {
+    return (url: string) => {
+      if (url.includes('/api/v2/spot/account/info')) {
+        return jsonResponse({ code: '00000', data: { authorities, ips } })
+      }
+      return defaultRoute(url)
+    }
+  }
+
+  it('accepts a read-only key from spot account info', async () => {
+    handler = accountInfoHandler(readOnlyAuthorities)
+    const result = await new BitgetAdapter().validateCredentials(credentials)
+    expect(result).toMatchObject({ ok: true, code: 'OK', permissions: ['readonly'], warnings: [] })
+  })
+
+  it('rejects a withdraw-capable key', async () => {
+    handler = accountInfoHandler([...readOnlyAuthorities, 'wtow'])
+    const result = await new BitgetAdapter().validateCredentials(credentials)
+    expect(result).toMatchObject({ ok: false, code: 'WITHDRAW_PERMISSION_DETECTED' })
+  })
+
+  it('rejects a transfer-capable key', async () => {
+    handler = accountInfoHandler([...readOnlyAuthorities, 'ttow'])
+    const result = await new BitgetAdapter().validateCredentials(credentials)
+    expect(result).toMatchObject({ ok: false, code: 'TRANSFER_PERMISSION_DETECTED' })
+  })
+
+  it('rejects a trade-capable key', async () => {
+    handler = accountInfoHandler([...readOnlyAuthorities, 'stow'])
+    const result = await new BitgetAdapter().validateCredentials(credentials)
+    expect(result).toMatchObject({ ok: false, code: 'TRADE_PERMISSION_DETECTED' })
+  })
+
+  it('does not report a read-only key as unverified when no ip list is set', async () => {
+    handler = accountInfoHandler(readOnlyAuthorities, '')
+    const result = await new BitgetAdapter().validateCredentials(credentials)
+    expect(result).toMatchObject({ ok: true, permissions: ['readonly'], warnings: ['IP_RESTRICT_DISABLED'] })
+  })
+
+  it('fails validation when the account info endpoint errors', async () => {
+    handler = (url) => {
+      if (url.includes('/api/v2/spot/account/info')) return jsonResponse({ code: '40404', msg: 'Request URL NOT FOUND' }, 404)
+      return defaultRoute(url)
+    }
+    const result = await new BitgetAdapter().validateCredentials(credentials)
+    expect(result.ok).toBe(false)
+  })
+
+  it('never sends a request whose startTime is not before endTime', async () => {
+    const seen: string[] = []
+    handler = (url) => {
+      seen.push(url)
+      return defaultRoute(url)
+    }
+    const now = Date.now()
+    await new BitgetAdapter().fetchTrades(credentials, new Date(now - 14 * 86400000), new Date(now))
+    const windowed = seen.filter((url) => url.includes('startTime=') && url.includes('endTime='))
+    expect(windowed.length).toBeGreaterThan(0)
+    for (const url of windowed) {
+      const query = new URL(url).searchParams
+      expect(Number(query.get('startTime'))).toBeLessThan(Number(query.get('endTime')))
+    }
+  })
+
+  it('sends no windowed request when the scan range is empty', async () => {
+    const seen: string[] = []
+    handler = (url) => {
+      seen.push(url)
+      return defaultRoute(url)
+    }
+    const now = Date.now()
+    await new BitgetAdapter().fetchTrades(credentials, new Date(now), new Date(now))
+    const windowed = seen.filter(
+      (url) => (url.includes('/fill-history') || url.includes('/spot/trade/fills')) && url.includes('startTime=')
+    )
+    expect(windowed).toEqual([])
   })
 
   it('returns no trades when fill lists are empty', async () => {

@@ -74,7 +74,7 @@ const probePaths: Record<ExchangeName, string> = {
   binance: '/sapi/v1/account/apiRestrictions',
   okx: '/api/v5/account/config',
   bybit: '/v5/user/query-api',
-  bitget: '/api/v2/user/apikey-info',
+  bitget: '/api/v2/spot/account/info',
   gateio: '/api/v4/account/detail',
 }
 
@@ -95,7 +95,7 @@ function readOnlyBody(exchange: ExchangeName): unknown {
     return {
       code: '00000',
       msg: SECRET,
-      data: { authorities: ['readonly'], status: 'normal', ipList: ['203.0.113.10'] },
+      data: { authorities: ['readonly'], ips: '203.0.113.10' },
     }
   }
   return {
@@ -129,7 +129,7 @@ function tradeBody(exchange: ExchangeName): unknown {
   if (exchange === 'okx') return { code: '0', data: [{ perm: 'read_only,trade' }] }
   if (exchange === 'bybit') return { retCode: 0, result: { readOnly: 0, ips: ['203.0.113.10'] } }
   if (exchange === 'bitget') {
-    return { code: '00000', data: { authorities: ['readonly', 'trade'], status: 'normal', ipList: ['203.0.113.10'] } }
+    return { code: '00000', data: { authorities: ['readonly', 'trade'], ips: '203.0.113.10' } }
   }
   return { read_only: true, 'spot.write': true, 'futures.write': false, 'withdraw.write': false, 'transfer.write': false }
 }
@@ -149,7 +149,7 @@ function withdrawBody(exchange: ExchangeName): unknown {
     return { retCode: 0, result: { readOnly: 0, permissions: { Wallet: ['Withdraw'] }, ips: ['203.0.113.10'] } }
   }
   if (exchange === 'bitget') {
-    return { code: '00000', data: { authorities: ['readonly', 'withdraw'], status: 'normal', ipList: ['203.0.113.10'] } }
+    return { code: '00000', data: { authorities: ['readonly', 'withdraw'], ips: '203.0.113.10' } }
   }
   return { read_only: true, 'spot.write': false, 'futures.write': false, 'withdraw.write': true, 'transfer.write': false }
 }
@@ -164,7 +164,7 @@ function unknownBody(exchange: ExchangeName): unknown {
     return {
       code: '00000',
       msg: SECRET,
-      data: { authorities: ['readonly', 'mystery'], status: 'normal', ipList: ['203.0.113.10'] },
+      data: { authorities: ['readonly', 'mystery'], ips: '203.0.113.10' },
     }
   }
   return { user_id: '1', message: SECRET }

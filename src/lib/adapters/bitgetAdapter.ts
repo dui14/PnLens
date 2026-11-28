@@ -29,6 +29,7 @@ import {
 const REQUEST_TIMEOUT = 10_000
 const DEFAULT_LOOKBACK_MS = SCAN_LOOKBACK_MS
 const BITGET_FUTURES_WINDOW_MS = 7 * DAY_MS
+const BITGET_FUTURES_PRODUCT_TYPES = ['USDT-FUTURES', 'COIN-FUTURES', 'USDC-FUTURES']
 const BITGET_HISTORY_LOOKBACK_MS = EXCHANGE_SCAN_LIMITS.bitget.maxLookbackDays * DAY_MS
 
 function parseBitgetCTime(cTime: unknown): string | null {
@@ -43,19 +44,32 @@ function sign(timestamp: string, method: string, requestPath: string, body: stri
   return signAsymmetricKey('bitget', message, keyObjectFromSecret(secret))
 }
 
+const BITGET_AUTHORITY_CODE_LENGTH = 4
+const BITGET_AUTHORITY_WRITE_SUFFIX = 'w'
+const BITGET_AUTHORITY_READ_SUFFIX = 'r'
+const BITGET_WITHDRAW_AUTHORITIES = ['wtow']
+const BITGET_TRANSFER_AUTHORITIES = ['ttow']
+
+function bitgetAuthorityToken(code: string): string {
+  const normalized = code.toLowerCase()
+  if (normalized.length !== BITGET_AUTHORITY_CODE_LENGTH) return normalized
+  if (BITGET_WITHDRAW_AUTHORITIES.includes(normalized)) return 'withdraw'
+  if (BITGET_TRANSFER_AUTHORITIES.includes(normalized)) return 'transfer'
+  if (normalized.endsWith(BITGET_AUTHORITY_WRITE_SUFFIX)) return 'trade'
+  if (normalized.endsWith(BITGET_AUTHORITY_READ_SUFFIX)) return 'readonly'
+  return normalized
+}
+
 function bitgetAccountInfoBody(body: unknown): unknown {
   if (!body || typeof body !== 'object') return body
   const record = body as Record<string, unknown>
   const data = record.data
   if (!data || typeof data !== 'object' || Array.isArray(data)) return body
   const row = data as Record<string, unknown>
-  if (typeof row.permType !== 'string') return body
-  const permissions = Array.isArray(row.permissions)
-    ? row.permissions.filter((token): token is string => typeof token === 'string')
-    : []
-  const authorities = [...permissions]
-  if (row.permType === 'read-only') authorities.push('readonly')
-  if (row.permType === 'read-and-write') authorities.push('trade')
+  if (!Array.isArray(row.authorities)) return body
+  const codes = row.authorities.filter((token): token is string => typeof token === 'string')
+  const tokens = [...new Set(codes.map(bitgetAuthorityToken))]
+  const authorities = tokens.length > 0 && tokens.every((token) => token === 'readonly') ? ['readonly'] : tokens
   const ipList = typeof row.ips === 'string'
     ? row.ips.split(',').map((token) => token.trim()).filter((token) => token.length > 0)
     : []
@@ -134,24 +148,12 @@ export class BitgetAdapter implements ExchangeAdapter {
       if (!credentials.passphrase || !credentials.apiSecret.trim()) {
         return probeFailure('INVALID_SECRET_OR_PASSPHRASE')
       }
-      const infoPath = '/api/v2/user/apikey-info'
+      const infoPath = '/api/v2/spot/account/info'
       const infoResponse = await fetchWithRetry(`${BASE_URL}${infoPath}`, () => ({
         headers: this.buildHeaders(credentials, 'GET', infoPath),
       }))
       const infoBody = await readJson(infoResponse)
-      const infoRecord = infoBody && typeof infoBody === 'object' ? infoBody as Record<string, unknown> : null
-      const infoCode = infoRecord && (typeof infoRecord.code === 'string' || typeof infoRecord.code === 'number')
-        ? String(infoRecord.code)
-        : ''
-      const missingInfo = infoResponse.status === 404 || infoCode === '40404'
-      if (!missingInfo) {
-        return interpretBitgetApiKeyInfo(infoResponse.status, bitgetAccountInfoBody(infoBody))
-      }
-      const assetsPath = '/api/v2/spot/account/assets'
-      const assetsResponse = await fetchWithRetry(`${BASE_URL}${assetsPath}`, () => ({
-        headers: this.buildHeaders(credentials, 'GET', assetsPath),
-      }))
-      return interpretBitgetApiKeyInfo(assetsResponse.status, await readJson(assetsResponse))
+      return interpretBitgetApiKeyInfo(infoResponse.status, bitgetAccountInfoBody(infoBody))
     } catch (error) {
       if (error instanceof Error && error.message === 'UNSUPPORTED_SIGNING_KEY') {
         return probeFailure('INVALID_SECRET_OR_PASSPHRASE')
@@ -200,7 +202,7 @@ export class BitgetAdapter implements ExchangeAdapter {
     const now = this.scanEndMs
     let windowStart = startTime
 
-    while (windowStart <= now) {
+    while (windowStart < now) {
       const windowEnd = Math.min(windowStart + BITGET_FUTURES_WINDOW_MS - 1, now)
       let idLessThan = ''
 
@@ -261,7 +263,7 @@ export class BitgetAdapter implements ExchangeAdapter {
     for (const symbol of symbols) {
       let windowStart = startTime
 
-      while (windowStart <= now) {
+      while (windowStart < now) {
         const windowEnd = Math.min(windowStart + BITGET_FUTURES_WINDOW_MS - 1, now)
         let idLessThan = ''
 
@@ -315,7 +317,7 @@ export class BitgetAdapter implements ExchangeAdapter {
     credentials: ExchangeCredentials,
     startTime: number
   ): Promise<ExchangeAdapterTrade[]> {
-    const productTypes = ['USDT-FUTURES', 'COIN-FUTURES', 'USDC-FUTURES']
+    const productTypes = BITGET_FUTURES_PRODUCT_TYPES
     const recentTrades = await this.fetchRecentFuturesHistory(credentials, productTypes)
 
     const allTrades: ExchangeAdapterTrade[] = []
@@ -325,7 +327,7 @@ export class BitgetAdapter implements ExchangeAdapter {
     for (const productType of productTypes) {
       let windowStart = historyStartTime
 
-      while (windowStart <= now) {
+      while (windowStart < now) {
         const windowEnd = Math.min(windowStart + BITGET_FUTURES_WINDOW_MS - 1, now)
         let idLessThan = ''
 
@@ -556,28 +558,35 @@ export class BitgetAdapter implements ExchangeAdapter {
   }
 
   async fetchOpenPositions(credentials: ExchangeCredentials): Promise<UnrealizedPosition[]> {
-    const query = new URLSearchParams({ productType: 'umcbl' })
-    const path = `/api/mix/v1/position/allPosition-v2?${query.toString()}`
-    const request = () => ({ headers: this.buildHeaders(credentials, 'GET', path) })
-    const response = await fetchWithRetry(`${BASE_URL}${path}`, request)
+    const positions: UnrealizedPosition[] = []
 
-    if (!response.ok) return []
+    for (const productType of BITGET_FUTURES_PRODUCT_TYPES) {
+      const query = new URLSearchParams({ productType })
+      const path = `/api/v2/mix/position/all-position?${query.toString()}`
+      const request = () => ({ headers: this.buildHeaders(credentials, 'GET', path) })
+      const response = await fetchWithRetry(`${BASE_URL}${path}`, request)
 
-    const data = (await response.json()) as { code: string; data?: BitgetPosition[] }
-    if (data.code !== '00000') return []
+      if (!response.ok) continue
 
-    return (data.data ?? [])
-      .filter((position) => Math.abs(parseFloat(position.total ?? '0')) > 0)
-      .map((position) => ({
-        symbol: (position.symbol ?? '').replace(/_/g, ''),
-        side: (position.holdSide ?? '').toLowerCase() === 'short' ? 'short' : 'long',
-        size: Math.abs(parseFloat(position.total ?? '0')),
-        entryPrice: parseFloat(position.averageOpenPrice ?? '0'),
-        markPrice: parseFloat(position.markPrice ?? '0'),
-        unrealizedPnl: parseFloat(position.unrealizedPL ?? '0'),
-        leverage: parseFloat(position.leverage ?? '0') || 1,
-        tradeType: 'futures',
-      }))
+      const data = (await response.json()) as { code: string; data?: BitgetPosition[] }
+      if (data.code !== '00000') continue
+
+      for (const position of data.data ?? []) {
+        if (!(Math.abs(parseFloat(position.total ?? '0')) > 0)) continue
+        positions.push({
+          symbol: (position.symbol ?? '').replace(/_/g, ''),
+          side: (position.holdSide ?? '').toLowerCase() === 'short' ? 'short' : 'long',
+          size: Math.abs(parseFloat(position.total ?? '0')),
+          entryPrice: parseFloat(position.openPriceAvg ?? '0'),
+          markPrice: parseFloat(position.markPrice ?? '0'),
+          unrealizedPnl: parseFloat(position.unrealizedPL ?? '0'),
+          leverage: parseFloat(position.leverage ?? '0') || 1,
+          tradeType: 'futures',
+        })
+      }
+    }
+
+    return positions
   }
 
   async fetchBalances(credentials: ExchangeCredentials): Promise<AssetBalance[]> {
@@ -818,7 +827,7 @@ type BitgetPosition = {
   symbol: string
   holdSide: string
   total: string
-  averageOpenPrice: string
+  openPriceAvg: string
   markPrice: string
   unrealizedPL: string
   leverage: string
