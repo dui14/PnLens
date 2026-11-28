@@ -59,7 +59,7 @@ vi.mock('@/lib/adapters/httpClient', async () => {
 import { POST } from '@/app/api/exchange/connect/route'
 import { PUT } from '@/app/api/exchange/accounts/[id]/route'
 import { syncExchangeAccount } from '@/lib/services/exchangeService'
-import { interpretGateAccountDetail } from '@/lib/adapters/credentialValidation'
+import { interpretGateMainKeys } from '@/lib/adapters/credentialValidation'
 import { resolveExchangeProxy } from '@/lib/adapters/httpClient'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -75,7 +75,11 @@ const probePaths: Record<ExchangeName, string> = {
   okx: '/api/v5/account/config',
   bybit: '/v5/user/query-api',
   bitget: '/api/v2/spot/account/info',
-  gateio: '/api/v4/account/detail',
+  gateio: '/api/v4/account/main_keys',
+}
+
+function gateKeys(perms: Array<{ name: string; read_only: boolean }>, key: string = credentials.apiKey): unknown {
+  return [{ state: 1, name: 'desk', user_id: 1, perms, ip_whitelist: ['203.0.113.10'], key, message: SECRET }]
 }
 
 function readOnlyBody(exchange: ExchangeName): unknown {
@@ -98,14 +102,12 @@ function readOnlyBody(exchange: ExchangeName): unknown {
       data: { authorities: ['readonly'], ips: '203.0.113.10' },
     }
   }
-  return {
-    read_only: true,
-    'spot.write': false,
-    'futures.write': false,
-    'withdraw.write': false,
-    'transfer.write': false,
-    message: SECRET,
-  }
+  return gateKeys([
+    { name: 'spot', read_only: true },
+    { name: 'futures', read_only: true },
+    { name: 'wallet', read_only: true },
+    { name: 'account', read_only: true },
+  ])
 }
 
 function invalidKeyBody(exchange: ExchangeName): { status: number; body: unknown } {
@@ -131,7 +133,10 @@ function tradeBody(exchange: ExchangeName): unknown {
   if (exchange === 'bitget') {
     return { code: '00000', data: { authorities: ['readonly', 'trade'], ips: '203.0.113.10' } }
   }
-  return { read_only: true, 'spot.write': true, 'futures.write': false, 'withdraw.write': false, 'transfer.write': false }
+  return gateKeys([
+    { name: 'spot', read_only: false },
+    { name: 'account', read_only: true },
+  ])
 }
 
 function withdrawBody(exchange: ExchangeName): unknown {
@@ -151,7 +156,10 @@ function withdrawBody(exchange: ExchangeName): unknown {
   if (exchange === 'bitget') {
     return { code: '00000', data: { authorities: ['readonly', 'withdraw'], ips: '203.0.113.10' } }
   }
-  return { read_only: true, 'spot.write': false, 'futures.write': false, 'withdraw.write': true, 'transfer.write': false }
+  return gateKeys([
+    { name: 'spot', read_only: true },
+    { name: 'withdrawal', read_only: false },
+  ])
 }
 
 function unknownBody(exchange: ExchangeName): unknown {
@@ -167,7 +175,29 @@ function unknownBody(exchange: ExchangeName): unknown {
       data: { authorities: ['readonly', 'mystery'], ips: '203.0.113.10' },
     }
   }
-  return { user_id: '1', message: SECRET }
+  return { uta_type: '', key: { mode: 3 }, user_id: 1, message: SECRET }
+}
+
+function transferBody(exchange: ExchangeName): unknown {
+  if (exchange === 'binance') {
+    return {
+      enableReading: true,
+      enableSpotAndMarginTrading: false,
+      enableWithdrawals: false,
+      enableInternalTransfer: true,
+      permitsUniversalTransfer: false,
+    }
+  }
+  if (exchange === 'bitget') {
+    return { code: '00000', data: { authorities: ['readonly', 'transfer'], ips: '203.0.113.10' } }
+  }
+  if (exchange === 'gateio') {
+    return gateKeys([
+      { name: 'spot', read_only: true },
+      { name: 'wallet', read_only: false },
+    ])
+  }
+  return null
 }
 
 function connectBody(exchange: ExchangeName): Record<string, string> {
@@ -324,19 +354,28 @@ describe('exchange key validation', () => {
         expect(db.createApiKey).not.toHaveBeenCalled()
       })
 
-      it('stores a key when permissions are unverified', async () => {
+      it('rejects a key whose permissions are unverified and writes nothing', async () => {
         httpState.respond = () => jsonResponse(unknownBody(exchange))
         const response = await postConnect(connectBody(exchange))
         const payload = await response.json()
 
-        expect(response.status).toBe(201)
-        expect(payload.success).toBe(true)
-        expect(payload.warnings).toContain('PERMISSIONS_UNVERIFIED')
+        expect(response.status).toBe(400)
+        expect(payload).toEqual({ success: false, data: null, error: 'PERMISSIONS_UNVERIFIED' })
         assertNoSecret(payload)
-        expect(db.createExchangeAccount).toHaveBeenCalledTimes(1)
-        expect(db.createApiKey).toHaveBeenCalledTimes(1)
-        expect(db.createApiKey.mock.calls[0][8]).toBeNull()
-        expect(db.createApiKey.mock.calls[0][9]).toBeNull()
+        expect(db.createExchangeAccount).not.toHaveBeenCalled()
+        expect(db.createApiKey).not.toHaveBeenCalled()
+      })
+
+      it('rejects transfer permission and writes nothing', async () => {
+        const body = transferBody(exchange)
+        if (body === null) return
+        httpState.respond = () => jsonResponse(body)
+        const response = await postConnect(connectBody(exchange))
+        const payload = await response.json()
+
+        expect(payload).toEqual({ success: false, data: null, error: 'TRANSFER_PERMISSION_DETECTED' })
+        expect(db.createExchangeAccount).not.toHaveBeenCalled()
+        expect(db.createApiKey).not.toHaveBeenCalled()
       })
 
       it('maps an upstream 500 to EXCHANGE_UNREACHABLE and writes nothing', async () => {
@@ -391,20 +430,56 @@ describe('exchange key validation', () => {
     expect(db.createApiKey).toHaveBeenCalledTimes(1)
   })
 
-  it('does not treat nested Gate.io flags as a read-only proof', () => {
-    const result = interpretGateAccountDetail(200, {
-      key: {
-        read_only: true,
-        'spot.write': false,
-        'futures.write': false,
-        'withdraw.write': false,
-        'transfer.write': false,
-      },
-      message: SECRET,
+  describe('Gate.io main_keys interpretation', () => {
+    const readOnlyPerms = [
+      { name: 'spot', read_only: true },
+      { name: 'account', read_only: true },
+    ]
+
+    it('confirms read-only only for the entry matching the connected key', () => {
+      const result = interpretGateMainKeys(200, gateKeys(readOnlyPerms), credentials.apiKey)
+      expect(result).toMatchObject({ ok: true, code: 'OK', permissions: ['spot', 'account'], warnings: [] })
+      expect(JSON.stringify(result)).not.toContain(SECRET)
     })
-    expect(result.ok).toBe(true)
-    expect(result.warnings).toEqual(['PERMISSIONS_UNVERIFIED'])
-    expect(JSON.stringify(result)).not.toContain(SECRET)
+
+    it('ignores other keys and fails closed when the connected key is absent', () => {
+      const result = interpretGateMainKeys(200, gateKeys(readOnlyPerms, 'another-key'), credentials.apiKey)
+      expect(result).toMatchObject({ ok: false, code: 'PERMISSIONS_UNVERIFIED' })
+    })
+
+    it('does not let a read-only sibling key mask a writable connected key', () => {
+      const body = [
+        ...(gateKeys(readOnlyPerms, 'another-key') as unknown[]),
+        ...(gateKeys([{ name: 'spot', read_only: false }]) as unknown[]),
+      ]
+      expect(interpretGateMainKeys(200, body, credentials.apiKey)).toMatchObject({
+        ok: false,
+        code: 'TRADE_PERMISSION_DETECTED',
+      })
+    })
+
+    it('fails closed on empty, malformed or missing permission data', () => {
+      expect(interpretGateMainKeys(200, gateKeys([]), credentials.apiKey).code).toBe('PERMISSIONS_UNVERIFIED')
+      expect(interpretGateMainKeys(200, [{ key: credentials.apiKey }], credentials.apiKey).code).toBe('PERMISSIONS_UNVERIFIED')
+      expect(
+        interpretGateMainKeys(200, [{ key: credentials.apiKey, perms: [{ name: 'spot' }] }], credentials.apiKey).code
+      ).toBe('PERMISSIONS_UNVERIFIED')
+      expect(interpretGateMainKeys(200, { key: { mode: 3 } }, credentials.apiKey).code).toBe('PERMISSIONS_UNVERIFIED')
+      expect(interpretGateMainKeys(403, { label: 'FORBIDDEN' }, credentials.apiKey).code).toBe('PERMISSIONS_UNVERIFIED')
+    })
+
+    it('rejects a key that is not in the normal state', () => {
+      const body = [{ key: credentials.apiKey, state: 2, perms: readOnlyPerms }]
+      expect(interpretGateMainKeys(200, body, credentials.apiKey).code).toBe('INVALID_KEY')
+    })
+
+    it('flags a missing IP allowlist as a warning only', () => {
+      const body = [{ key: credentials.apiKey, state: 1, perms: readOnlyPerms, ip_whitelist: [] }]
+      expect(interpretGateMainKeys(200, body, credentials.apiKey)).toMatchObject({
+        ok: true,
+        warnings: ['IP_RESTRICT_DISABLED'],
+      })
+    })
   })
 
   it('uses only EXCHANGE_PROXY_URL and ignores a stored or legacy proxy', () => {

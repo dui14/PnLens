@@ -6,6 +6,7 @@ export const CREDENTIAL_VALIDATION_CODES = [
   'TRADE_PERMISSION_DETECTED',
   'WITHDRAW_PERMISSION_DETECTED',
   'TRANSFER_PERMISSION_DETECTED',
+  'PERMISSIONS_UNVERIFIED',
   'GEO_BLOCKED',
   'RATE_LIMITED',
   'EXCHANGE_UNREACHABLE',
@@ -22,7 +23,10 @@ export type CredentialProbeResult = {
   warnings: string[]
 }
 
-const GATE_FLAG_NAMES = ['spot.write', 'futures.write', 'withdraw.write', 'transfer.write', 'read_only'] as const
+const GATE_WITHDRAW_PERMISSION_NAMES: readonly string[] = ['withdrawal', 'withdraw']
+const GATE_TRANSFER_PERMISSION_NAMES: readonly string[] = ['wallet']
+const GATE_KEY_STATE_NORMAL = 1
+const GATE_FORBIDDEN_STATUS = 403
 
 export function probeOk(permissions: string[], warnings: string[] = []): CredentialProbeResult {
   return { ok: true, code: 'OK', permissions, warnings }
@@ -125,7 +129,7 @@ export function interpretBinanceRestrictions(status: number, body: unknown): Cre
     record.enableInternalTransfer === false &&
     record.permitsUniversalTransfer === false
 
-  if (!readOnly) return probeOk([], ['PERMISSIONS_UNVERIFIED', ...warnings])
+  if (!readOnly) return probeFailure('PERMISSIONS_UNVERIFIED')
   return probeOk(['enableReading'], warnings)
 }
 
@@ -154,7 +158,7 @@ export function interpretOkxConfig(status: number, body: unknown): CredentialPro
   if (code && code !== '0') return probeFailure('UNKNOWN')
 
   const row = Array.isArray(record?.data) ? asRecord(record.data[0]) : null
-  if (!row || typeof row.perm !== 'string') return probeOk([], ['PERMISSIONS_UNVERIFIED'])
+  if (!row || typeof row.perm !== 'string') return probeFailure('PERMISSIONS_UNVERIFIED')
 
   const perm = row.perm.trim()
   const permissions = perm
@@ -165,7 +169,7 @@ export function interpretOkxConfig(status: number, body: unknown): CredentialPro
   if (permissions.includes('withdraw')) return probeFailure('WITHDRAW_PERMISSION_DETECTED', permissions)
   if (permissions.includes('trade')) return probeFailure('TRADE_PERMISSION_DETECTED', permissions)
   if (perm === 'read_only') return probeOk(['read_only'], [])
-  return probeOk(permissions, ['PERMISSIONS_UNVERIFIED'])
+  return probeFailure('PERMISSIONS_UNVERIFIED', permissions)
 }
 
 function collectStrings(value: unknown, out: string[]): void {
@@ -219,7 +223,7 @@ export function interpretBybitQueryApi(status: number, body: unknown): Credentia
     return probeFailure('WITHDRAW_PERMISSION_DETECTED', permissionStrings)
   }
   if (readOnly === false) return probeFailure('TRADE_PERMISSION_DETECTED', ['readOnly'])
-  if (!result || readOnly !== true) return probeOk([], ['PERMISSIONS_UNVERIFIED'])
+  if (!result || readOnly !== true) return probeFailure('PERMISSIONS_UNVERIFIED')
 
   const warnings: string[] = []
   const ips = result.ips
@@ -254,27 +258,37 @@ export function interpretBitgetApiKeyInfo(status: number, body: unknown): Creden
     ? data.authorities.filter((token): token is string => typeof token === 'string')
     : null
   const keyStatus = typeof data?.status === 'string' ? data.status : null
-  if (!data || !authorities) return probeOk([], ['PERMISSIONS_UNVERIFIED'])
+  if (!data || !authorities) return probeFailure('PERMISSIONS_UNVERIFIED')
 
   const normalized = authorities.map((token) => token.toLowerCase())
   if (normalized.includes('withdraw')) return probeFailure('WITHDRAW_PERMISSION_DETECTED', authorities)
   if (normalized.includes('trade')) return probeFailure('TRADE_PERMISSION_DETECTED', authorities)
   if (normalized.includes('transfer')) return probeFailure('TRANSFER_PERMISSION_DETECTED', authorities)
-  if (!keyStatus) return probeOk(authorities, ['PERMISSIONS_UNVERIFIED'])
+  if (!keyStatus) return probeFailure('PERMISSIONS_UNVERIFIED', authorities)
   if (keyStatus !== 'normal') return probeFailure('INVALID_KEY', authorities)
 
   const exactReadOnly = normalized.length === 1 && normalized[0] === 'readonly'
-  const warnings = exactReadOnly ? [] : ['PERMISSIONS_UNVERIFIED']
+  if (!exactReadOnly) return probeFailure('PERMISSIONS_UNVERIFIED', authorities)
+
+  const warnings: string[] = []
   if (!Array.isArray(data.ipList) || data.ipList.length === 0) warnings.push('IP_RESTRICT_DISABLED')
-  return probeOk(exactReadOnly ? ['readonly'] : authorities, warnings)
+  return probeOk(['readonly'], warnings)
 }
 
-function topLevelFlag(record: Record<string, unknown> | null, name: string): boolean | null {
-  if (!record || typeof record[name] !== 'boolean') return null
-  return record[name]
+type GatePermission = { name: string; readOnly: boolean | null }
+
+function gatePermissions(value: unknown): GatePermission[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null
+  const permissions: GatePermission[] = []
+  for (const item of value) {
+    const row = asRecord(item)
+    if (!row || typeof row.name !== 'string' || row.name.length === 0) return null
+    permissions.push({ name: row.name, readOnly: typeof row.read_only === 'boolean' ? row.read_only : null })
+  }
+  return permissions
 }
 
-export function interpretGateAccountDetail(status: number, body: unknown): CredentialProbeResult {
+export function interpretGateMainKeys(status: number, body: unknown, apiKey: string): CredentialProbeResult {
   const transport = transportCode(status)
   if (transport) return probeFailure(transport)
 
@@ -286,30 +300,32 @@ export function interpretGateAccountDetail(status: number, body: unknown): Crede
   if (label === 'INVALID_SIGNATURE') return probeFailure('INVALID_SECRET_OR_PASSPHRASE')
   if (label === 'INVALID_KEY') return probeFailure('INVALID_KEY')
 
+  if (status === GATE_FORBIDDEN_STATUS) return probeFailure('PERMISSIONS_UNVERIFIED')
   if (status < 200 || status >= 300) {
     if (status === 401 || status === 400) return probeFailure('INVALID_KEY')
     return probeFailure('UNKNOWN')
   }
 
-  const readOnly = topLevelFlag(record, 'read_only')
-  const spotWrite = topLevelFlag(record, 'spot.write')
-  const futuresWrite = topLevelFlag(record, 'futures.write')
-  const withdrawWrite = topLevelFlag(record, 'withdraw.write')
-  const transferWrite = topLevelFlag(record, 'transfer.write')
-  const permissions = (GATE_FLAG_NAMES as readonly string[]).filter((name) => topLevelFlag(record, name) === true)
+  if (!Array.isArray(body)) return probeFailure('PERMISSIONS_UNVERIFIED')
+  const entry = body.map(asRecord).find((row) => row !== null && row.key === apiKey) ?? null
+  if (!entry) return probeFailure('PERMISSIONS_UNVERIFIED')
+  if (typeof entry.state === 'number' && entry.state !== GATE_KEY_STATE_NORMAL) return probeFailure('INVALID_KEY')
 
-  if (withdrawWrite === true) return probeFailure('WITHDRAW_PERMISSION_DETECTED', permissions)
-  if (spotWrite === true || futuresWrite === true) return probeFailure('TRADE_PERMISSION_DETECTED', permissions)
-  if (transferWrite === true) return probeFailure('TRANSFER_PERMISSION_DETECTED', permissions)
-  if (readOnly === false) return probeFailure('INVALID_KEY', permissions)
+  const permissions = gatePermissions(entry.perms)
+  if (!permissions) return probeFailure('PERMISSIONS_UNVERIFIED')
 
-  const confirmed =
-    readOnly === true &&
-    spotWrite === false &&
-    futuresWrite === false &&
-    withdrawWrite === false &&
-    transferWrite === false
+  const writable = permissions.filter((permission) => permission.readOnly === false)
+  const writableNames = writable.map((permission) => permission.name)
+  if (writable.some((permission) => GATE_WITHDRAW_PERMISSION_NAMES.includes(permission.name))) {
+    return probeFailure('WITHDRAW_PERMISSION_DETECTED', writableNames)
+  }
+  if (writable.some((permission) => !GATE_TRANSFER_PERMISSION_NAMES.includes(permission.name))) {
+    return probeFailure('TRADE_PERMISSION_DETECTED', writableNames)
+  }
+  if (writable.length > 0) return probeFailure('TRANSFER_PERMISSION_DETECTED', writableNames)
+  if (permissions.some((permission) => permission.readOnly !== true)) return probeFailure('PERMISSIONS_UNVERIFIED')
 
-  if (!confirmed) return probeOk(permissions, ['PERMISSIONS_UNVERIFIED'])
-  return probeOk(permissions, [])
+  const warnings: string[] = []
+  if (!Array.isArray(entry.ip_whitelist) || entry.ip_whitelist.length === 0) warnings.push('IP_RESTRICT_DISABLED')
+  return probeOk(permissions.map((permission) => permission.name), warnings)
 }

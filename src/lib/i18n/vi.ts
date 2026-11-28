@@ -414,7 +414,7 @@ export const vi: Dictionary = {
       UNKNOWN: 'Sàn không thể xác thực khóa này. Vui lòng thử lại.',
       UNSUPPORTED_EXCHANGE: 'Sàn này chưa được hỗ trợ.',
       VALIDATION_ERROR: 'Vui lòng kiểm tra dữ liệu nhập và thử lại.',
-      PERMISSIONS_UNVERIFIED: 'Khóa đã được lưu. Sàn chưa xác nhận khóa này chỉ đọc.',
+      PERMISSIONS_UNVERIFIED: 'Sàn chưa xác nhận khóa này chỉ đọc. Hãy tạo khóa chỉ đọc và thử lại.',
       FUTURES_PERMISSION_PRESENT: 'Khóa này có quyền giao dịch futures. Ứng dụng không bao giờ đặt lệnh. Hãy dùng danh sách IP cho phép.',
       IP_RESTRICT_DISABLED: 'Khóa đã được lưu. Khóa chưa bị giới hạn theo danh sách IP.',
       IP_WHITELIST_MISSING: 'Khóa đã được lưu. Sàn không báo cáo danh sách IP cho phép của khóa này.',

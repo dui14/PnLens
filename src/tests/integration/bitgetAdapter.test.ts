@@ -286,7 +286,25 @@ describe('BitgetAdapter', () => {
     expect(result).toMatchObject({ ok: false, code: 'TRADE_PERMISSION_DETECTED' })
   })
 
-  it('does not report a read-only key as unverified when no ip list is set', async () => {
+  it('rejects a key carrying an unknown authority code', async () => {
+    handler = accountInfoHandler([...readOnlyAuthorities, 'mystery'])
+    const result = await new BitgetAdapter().validateCredentials(credentials)
+    expect(result).toMatchObject({ ok: false, code: 'PERMISSIONS_UNVERIFIED' })
+  })
+
+  it('rejects a key carrying an unknown four letter authority code', async () => {
+    handler = accountInfoHandler([...readOnlyAuthorities, 'zzzx'])
+    const result = await new BitgetAdapter().validateCredentials(credentials)
+    expect(result).toMatchObject({ ok: false, code: 'PERMISSIONS_UNVERIFIED' })
+  })
+
+  it('rejects a key with an empty authority list', async () => {
+    handler = accountInfoHandler([])
+    const result = await new BitgetAdapter().validateCredentials(credentials)
+    expect(result).toMatchObject({ ok: false, code: 'PERMISSIONS_UNVERIFIED' })
+  })
+
+  it('accepts a read-only key with only an IP warning when no ip list is set', async () => {
     handler = accountInfoHandler(readOnlyAuthorities, '')
     const result = await new BitgetAdapter().validateCredentials(credentials)
     expect(result).toMatchObject({ ok: true, permissions: ['readonly'], warnings: ['IP_RESTRICT_DISABLED'] })

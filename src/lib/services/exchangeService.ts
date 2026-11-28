@@ -35,7 +35,6 @@ export { SCAN_COOLDOWN_MS, SCAN_STALE_AFTER_MS }
 export const SCAN_ROW_SKIP_CODE = 'ROWS_SKIPPED'
 
 const STORED_WARNINGS = [
-  'PERMISSIONS_UNVERIFIED',
   'IP_RESTRICT_DISABLED',
   'IP_WHITELIST_MISSING',
   'FUTURES_PERMISSION_PRESENT',
@@ -54,7 +53,8 @@ function mapProbeErrorForSync(code: string): string {
   if (
     code === 'TRADE_PERMISSION_DETECTED' ||
     code === 'WITHDRAW_PERMISSION_DETECTED' ||
-    code === 'TRANSFER_PERMISSION_DETECTED'
+    code === 'TRANSFER_PERMISSION_DETECTED' ||
+    code === 'PERMISSIONS_UNVERIFIED'
   ) {
     return 'INVALID_API_KEY'
   }
