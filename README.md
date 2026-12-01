@@ -88,7 +88,7 @@ A futures sandbox on live prices: market and limit orders, cross or isolated mar
 
 ### AI assistant
 
-Ask about your trades, PNL and the market. The assistant calls tools that read your trade history and PNL stats, live market quotes and crypto news, and streams the answer back. Bring your own key for OpenRouter, Gemini, OpenAI, Anthropic or xAI and pick the model and reasoning effort per message.
+Ask about your trades, PNL and the market. The assistant works as agentic RAG: instead of a vector store, the model calls five tools to fetch fresh data at answer time — your trade history, your PNL stats, live market quotes, technical indicators (SMA, EMA, RSI, MACD, Bollinger) and keyword-ranked crypto news. Tool progress and the answer stream to the browser over SSE. Bring your own key for OpenRouter, Gemini, OpenAI, Anthropic or xAI and pick the model and reasoning effort per message.
 
 <img src="src/public/screenshots/AI.png" alt="AI assistant chat with model picker" width="100%" />
 
