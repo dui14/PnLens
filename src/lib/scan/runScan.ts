@@ -1,10 +1,11 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { decrypt } from '@/lib/adapters/encryption'
 import { createExchangeAdapter } from '@/lib/adapters/exchangeFactory'
 import { ExchangeWindowError } from '@/lib/adapters/exchangeWindowError'
 import type { HistoryGap } from '@/lib/adapters/historyGaps'
 import { emptyRejectCounts, type TradeRejectCounts } from '@/lib/adapters/tradeFields'
 import { getApiKey, getExchangeAccountByAccountId, updateLastSynced, updateSyncStatus } from '@/lib/db/exchangeDb'
+import { createServiceRoleClient } from '@/lib/db/serviceRoleClient'
 import { getKnownSpotSymbols, getLatestSpotTradeIdBefore, upsertTrades } from '@/lib/db/tradesDb'
 import type { ExchangeAdapterTrade, ExchangeCredentials } from '@/lib/types'
 import {
@@ -32,8 +33,14 @@ export type RunScanOptions = {
   limits?: ExchangeScanLimit
 }
 
+export function requireServiceRoleClient(): SupabaseClient {
+  const client = createServiceRoleClient()
+  if (!client) throw new ExchangeWindowError()
+  return client
+}
+
 export async function runScan(accountId: string, options: RunScanOptions = {}): Promise<ScanRunResult> {
-  const client = options.client ?? createServiceRoleClient()
+  const client = options.client ?? requireServiceRoleClient()
   const now = options.now ?? new Date()
   const account = await getExchangeAccountByAccountId(client, accountId)
   if (!account) {
@@ -155,16 +162,4 @@ function addCounts(target: TradeRejectCounts, page: TradeRejectCounts): void {
 
 function totalCount(counts: TradeRejectCounts): number {
   return counts.INVALID_TIMESTAMP + counts.INVALID_NUMBER + counts.MISSING_ID
-}
-
-function createServiceRoleClient(): SupabaseClient {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY
-  if (!url || !key) throw new ExchangeWindowError()
-  return createClient(url, key, {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-    },
-  })
 }

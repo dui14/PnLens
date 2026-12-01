@@ -1,9 +1,12 @@
 import { after, NextRequest, NextResponse } from 'next/server'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { createSupabaseServerClient } from '@/lib/db/supabase-server'
 import { claimExchangeScan, getExchangeAccountById, type ScanClaimResult } from '@/lib/db/exchangeDb'
 import { cooldownRetryAt, retryAfterHeaders } from '@/lib/cooldown/cooldown'
 import { SCAN_COOLDOWN_MS, SCAN_STALE_AFTER_MS } from '@/lib/scan/scanLimits'
 import { runScan } from '@/lib/scan/runScan'
+import { getSyncMode } from '@/lib/config/syncMode'
+import { enqueueSync } from '@/lib/queue/syncQueue'
 import { SyncExchangeSchema } from '@/lib/validators/exchange'
 
 const CLAIM_STATUS: Record<Exclude<ScanClaimResult, 'claimed'>, { status: number; error: string }> = {
@@ -71,14 +74,34 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   }
 
   const exchangeAccountId = parsed.data.exchangeAccountId
-  after(() => {
-    void runScan(exchangeAccountId).catch(() => {
-      console.error('[exchange/sync] background scan failed:', 'EXCHANGE_ERROR')
+  const queued = await enqueueIfQueueMode(supabase, exchangeAccountId, user.id)
+  if (!queued) {
+    after(() => {
+      void runScan(exchangeAccountId).catch(() => {
+        console.error('[exchange/sync] background scan failed:', 'EXCHANGE_ERROR')
+      })
     })
-  })
+  }
 
   return NextResponse.json(
     { success: true, data: { exchangeAccountId, sync_status: 'syncing' }, error: null },
     { status: 202 }
   )
+}
+
+async function enqueueIfQueueMode(
+  supabase: SupabaseClient,
+  exchangeAccountId: string,
+  userId: string
+): Promise<boolean> {
+  if (getSyncMode() !== 'queue') return false
+  try {
+    const account = await getExchangeAccountById(supabase, exchangeAccountId, userId)
+    if (!account) throw new Error('ACCOUNT_LOOKUP_FAILED')
+    await enqueueSync(exchangeAccountId, account.exchange)
+    return true
+  } catch {
+    console.error('[exchange/sync] enqueue failed, running inline:', 'QUEUE_UNAVAILABLE')
+    return false
+  }
 }
