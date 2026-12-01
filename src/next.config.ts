@@ -13,6 +13,7 @@ const nextConfig: NextConfig = {
     ],
   },
   transpilePackages: ['@supabase/supabase-js', '@supabase/ssr'],
+  serverExternalPackages: ['bullmq', 'ioredis'],
   async redirects() {
     return [
       { source: '/profile', destination: '/settings', permanent: true },
